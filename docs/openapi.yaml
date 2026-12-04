@@ -1,0 +1,3429 @@
+openapi: 3.0.3
+info:
+  title: Railway Ticket Booking System API
+  version: 1.0.0
+  description: |
+    MVP REST contract for the Railway Ticket Booking System.
+
+    - Authentication uses Better Auth database sessions delivered as an httpOnly
+      `rt.session_token` cookie (`__Secure-rt.session_token` in production).
+    - `/api/*` is served by a single gateway; services are private and route by path prefix.
+    - All money values are integer BDT taka; `currency` is always `BDT`.
+    - API status values are lowercase snake_case; database enums are uppercase.
+    - Lists are paginated with `page` and `limit` (maximum 100).
+    - All `/api/v1` errors use the shared `Error` envelope and include `requestId`;
+      Better Auth endpoints return `{ message, code }` instead.
+
+    This document is authored spec-first. See `docs/05-api-specification.md` for
+    permissions, operator read-only restrictions, and validation rules.
+  contact:
+    name: Railway Ticket Booking Team
+  license:
+    name: Proprietary
+    url: https://railway-tickets.test/terms
+servers:
+  - url: https://api.railway-tickets.test
+    description: Production gateway origin (`.test` placeholder; replace with the deployed origin)
+security: []
+tags:
+  - name: Auth
+    description: Better Auth sign-up, sign-in, sign-out, and session identity.
+  - name: Users
+    description: The authenticated user's own profile.
+  - name: Stations
+    description: Admin-managed station catalog.
+  - name: Routes
+    description: Operator-owned ordered stop sequences.
+  - name: Trains
+    description: Operator-owned trains, maximum 65 seats.
+  - name: Trips
+    description: Dated departures (persisted as the Prisma `Schedule` model), search, publish, and cancel.
+  - name: Seats
+    description: Seat availability for a trip.
+  - name: Bookings
+    description: Passenger bookings and manifests.
+  - name: Payments
+    description: SSLCommerz payment sessions, IPN, and landing redirects.
+  - name: Tickets
+    description: Issued tickets.
+  - name: Operator
+    description: Read-only operator oversight.
+  - name: Admin
+    description: User, operator, booking, payment, and audit administration.
+  - name: Health
+    description: Liveness and readiness probes.
+
+paths:
+  /api/auth/sign-up/email:
+    post:
+      tags: [Auth]
+      summary: Register a passenger account (Better Auth)
+      operationId: signUpEmail
+      description: |
+        Better Auth email/password sign-up. The auth service sets
+        `emailAndPassword.autoSignIn: false`, so no session or cookie is issued.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignUpRequest'
+      responses:
+        '200':
+          description: Passenger account created. No session is issued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignUpResponse'
+        '400':
+          description: Validation failure (Better Auth error body).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '422':
+          description: Email already registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/register-operator:
+    post:
+      tags: [Auth]
+      summary: Self-register an operator (pending admin approval)
+      operationId: registerOperator
+      description: |
+        Custom `auth-service` endpoint. Calls Better Auth's server-side sign-up,
+        then sets `role: operator`, `operatorStatus: pending`, and `companyName`
+        server-side. Registration does not issue a session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperatorRegisterRequest'
+      responses:
+        '201':
+          description: 'Operator account created with `operatorStatus: pending`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/auth/sign-in/email:
+    post:
+      tags: [Auth]
+      summary: Sign in and set the httpOnly session cookie
+      operationId: signInEmail
+      description: |
+        Better Auth email/password sign-in. Creates a database session with a
+        fixed 24-hour expiry (`disableSessionRefresh: true`) and sets the
+        `rt.session_token` cookie.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignInRequest'
+      responses:
+        '200':
+          description: Authenticated. Sets the `rt.session_token` cookie.
+          headers:
+            Set-Cookie:
+              description: HttpOnly, Secure, SameSite=Lax session cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignInResponse'
+        '400':
+          description: Validation failure (Better Auth error body).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '401':
+          description: Invalid email or password.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '403':
+          description: Operator account is rejected. Pending and suspended operators may still authenticate with passenger-level access.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/auth/sign-out:
+    post:
+      tags: [Auth]
+      summary: Sign out and delete the current session
+      operationId: signOut
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Session deleted and the `rt.session_token` cookie cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/auth/get-session:
+    get:
+      tags: [Auth]
+      summary: Get the current session and user
+      operationId: getSession
+      security:
+        - {}
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Current session, or a null session and user when unauthenticated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetSessionResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/users/me:
+    patch:
+      tags: [Users]
+      summary: Update the authenticated user's profile
+      operationId: updateMyProfile
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileUpdateRequest'
+      responses:
+        '200':
+          description: Updated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/stations:
+    get:
+      tags: [Stations]
+      summary: List stations
+      operationId: listStations
+      security:
+        - {}
+        - cookieAuth: []
+      parameters:
+        - name: q
+          in: query
+          description: Case-insensitive match on code, name, or city.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+        - name: isActive
+          in: query
+          description: Non-admins only see active stations regardless of this value.
+          schema:
+            type: boolean
+            default: true
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [code, name, createdAt]
+            default: code
+      responses:
+        '200':
+          description: Paginated station list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StationList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Stations]
+      summary: Create a station (admin only)
+      operationId: createStation
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StationCreateRequest'
+      responses:
+        '201':
+          description: Station created.
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Station'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/stations/{stationId}:
+    parameters:
+      - $ref: '#/components/parameters/StationIdPath'
+    get:
+      tags: [Stations]
+      summary: Get a station
+      operationId: getStation
+      responses:
+        '200':
+          description: Station detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Station'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Stations]
+      summary: Update a station (admin only)
+      operationId: updateStation
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StationUpdateRequest'
+      responses:
+        '200':
+          description: Updated station.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Station'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Stations]
+      summary: Soft-deactivate a station (admin only)
+      operationId: deactivateStation
+      security:
+        - cookieAuth: []
+      responses:
+        '204':
+          description: Station deactivated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Station is referenced by an active route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/routes:
+    get:
+      tags: [Routes]
+      summary: List routes (operator own, admin all)
+      operationId: listRoutes
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: operatorId
+          in: query
+          description: Admin only. Operators are always scoped to their own records.
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: isActive
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [createdAt, code, name]
+            default: createdAt
+      responses:
+        '200':
+          description: Paginated route list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouteList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Routes]
+      summary: Create a route
+      operationId: createRoute
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteCreateRequest'
+      responses:
+        '201':
+          description: Route created.
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Route'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/routes/{routeId}:
+    parameters:
+      - $ref: '#/components/parameters/RouteIdPath'
+    get:
+      tags: [Routes]
+      summary: Get a route
+      operationId: getRoute
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Route detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Route'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Routes]
+      summary: Update a route (draft-impacting edits may conflict)
+      operationId: updateRoute
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteUpdateRequest'
+      responses:
+        '200':
+          description: Updated route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Route'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Routes]
+      summary: Soft-deactivate a route
+      operationId: deactivateRoute
+      security:
+        - cookieAuth: []
+      responses:
+        '204':
+          description: Route deactivated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Route is referenced by a non-cancelled trip.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/trains:
+    get:
+      tags: [Trains]
+      summary: List trains (operator own, admin all)
+      operationId: listTrains
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: operatorId
+          in: query
+          description: Admin only. Operators are always scoped to their own records.
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: isActive
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [createdAt, code, name]
+            default: createdAt
+      responses:
+        '200':
+          description: Paginated train list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrainList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Trains]
+      summary: Create a train
+      operationId: createTrain
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrainCreateRequest'
+      responses:
+        '201':
+          description: Train created.
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Train'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/trains/{trainId}:
+    parameters:
+      - $ref: '#/components/parameters/TrainIdPath'
+    get:
+      tags: [Trains]
+      summary: Get a train
+      operationId: getTrain
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Train detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Train'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Trains]
+      summary: Update a train
+      operationId: updateTrain
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrainUpdateRequest'
+      responses:
+        '200':
+          description: Updated train.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Train'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Trains]
+      summary: Soft-deactivate a train
+      operationId: deactivateTrain
+      security:
+        - cookieAuth: []
+      responses:
+        '204':
+          description: Train deactivated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Train is referenced by a non-cancelled trip.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/trips:
+    get:
+      tags: [Trips]
+      summary: Search trips or list scoped trips
+      operationId: searchTrips
+      description: |
+        Public callers must supply `origin`, `destination`, and `date` and only see
+        published, future trips with available seats. Operators may pass
+        `status` and `mine=true`; admins may pass `status` without search filters.
+      security:
+        - {}
+        - cookieAuth: []
+      parameters:
+        - name: origin
+          in: query
+          description: Origin station code. Required for public callers.
+          schema:
+            type: string
+            pattern: '^[A-Z0-9]{2,8}$'
+        - name: destination
+          in: query
+          description: Destination station code. Required for public callers.
+          schema:
+            type: string
+            pattern: '^[A-Z0-9]{2,8}$'
+        - name: date
+          in: query
+          description: Travel date in Asia/Dhaka. Required for public callers.
+          schema:
+            type: string
+            format: date
+        - name: travelClass
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 40
+        - name: minAvailableSeats
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 65
+        - name: status
+          in: query
+          description: Operator and admin only.
+          schema:
+            type: string
+            enum: [draft, published, cancelled, completed]
+        - name: mine
+          in: query
+          description: Operator only; restrict to the caller's trips.
+          schema:
+            type: boolean
+        - name: operatorId
+          in: query
+          description: Admin only; filter by operator.
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [departureAt, minFare]
+            default: departureAt
+      responses:
+        '200':
+          description: Paginated trip list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TripList'
+        '400':
+          description: Validation failed or invalid/past date range.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Trips]
+      summary: Create a draft trip with seats
+      operationId: createTrip
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TripCreateRequest'
+      responses:
+        '201':
+          description: Draft trip created with seat inventory.
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/trips/{tripId}:
+    parameters:
+      - $ref: '#/components/parameters/TripIdPath'
+    get:
+      tags: [Trips]
+      summary: Get a trip
+      operationId: getTrip
+      description: Published and completed trips are public; drafts and cancelled trips require owner or admin.
+      security:
+        - {}
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Trip detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Trips]
+      summary: Update a draft trip
+      operationId: updateTrip
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TripUpdateRequest'
+      responses:
+        '200':
+          description: Updated draft trip.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Trip is published or has bookings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Trips]
+      summary: Delete a draft trip
+      operationId: deleteTrip
+      security:
+        - cookieAuth: []
+      responses:
+        '204':
+          description: Draft trip deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Trip is published or has bookings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/trips/{tripId}/publish:
+    post:
+      tags: [Trips]
+      summary: Publish a draft trip
+      operationId: publishTrip
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TripIdPath'
+      responses:
+        '200':
+          description: Published trip.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '400':
+          description: Missing coaches/seats, invalid fare, or departure in the past.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Invalid state transition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/trips/{tripId}/cancel:
+    post:
+      tags: [Trips]
+      summary: Cancel a trip with no confirmed bookings
+      operationId: cancelTrip
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TripIdPath'
+      responses:
+        '200':
+          description: Cancelled trip.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Confirmed bookings exist or the transition is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/trips/{tripId}/seats:
+    get:
+      tags: [Seats]
+      summary: Get seat availability for a trip
+      operationId: listTripSeats
+      description: Published and completed trips are public; drafts and cancelled trips require owner or admin. Booking identity is never exposed.
+      security:
+        - {}
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TripIdPath'
+        - name: coachCode
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 4
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [available, held, booked]
+      responses:
+        '200':
+          description: Seat grid grouped by coach.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeatAvailability'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/bookings:
+    get:
+      tags: [Bookings]
+      summary: List the authenticated passenger's bookings
+      operationId: listMyBookings
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/BookingStatus'
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [createdAt, departureAt]
+            default: createdAt
+      responses:
+        '200':
+          description: Paginated booking list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Bookings]
+      summary: Create a booking and hold seats for 10 minutes
+      operationId: createBooking
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingCreateRequest'
+      responses:
+        '201':
+          description: Booking created and seats held.
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingCreated'
+        '200':
+          description: Replayed idempotent request; original booking returned.
+          headers:
+            Idempotent-Replayed:
+              schema:
+                type: boolean
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Trip or seat not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Seat taken, active hold exists, or idempotency conflict.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/bookings/{bookingId}:
+    get:
+      tags: [Bookings]
+      summary: Get a booking
+      operationId: getBooking
+      description: Owner, admin, or the operator who owns the trip (read-only).
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BookingIdPath'
+      responses:
+        '200':
+          description: Booking detail with passengers and tickets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/bookings/{bookingId}/passengers:
+    get:
+      tags: [Bookings]
+      summary: List the passenger manifest
+      operationId: listBookingPassengers
+      description: Owner, admin, or operator owning the trip. NID is masked for operators.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BookingIdPath'
+      responses:
+        '200':
+          description: Passenger manifest.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PassengerList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/bookings/{bookingId}/tickets:
+    get:
+      tags: [Tickets]
+      summary: List tickets for a booking
+      operationId: listBookingTickets
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BookingIdPath'
+      responses:
+        '200':
+          description: Issued tickets; empty until payment is confirmed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/bookings/{bookingId}/payments:
+    post:
+      tags: [Payments]
+      summary: Create or retry a payment session while the hold is valid
+      operationId: initiatePayment
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BookingIdPath'
+      responses:
+        '201':
+          description: New payment attempt and hosted checkout URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentSession'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Hold expired or booking is not pending payment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '502':
+          $ref: '#/components/responses/PaymentProviderError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/payments/ipn:
+    post:
+      tags: [Payments]
+      summary: SSLCommerz IPN callback
+      operationId: handlePaymentIpn
+      description: |
+        Called by SSLCommerz, never by browsers. The server validates the payload,
+        matches tran_id/amount/currency, deduplicates the event, and confirms at most once.
+        Returns 200 for accepted, duplicate, late, or recorded-invalid events to stop retries.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties:
+                type: string
+      responses:
+        '200':
+          description: Event accepted and recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received]
+                properties:
+                  received:
+                    type: boolean
+        '400':
+          description: Malformed payload that could not be recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/payments/success:
+    get:
+      tags: [Payments]
+      summary: Post-payment success landing (redirect only)
+      operationId: paymentSuccessRedirect
+      description: UX redirect only; never confirms a booking.
+      parameters:
+        - name: bookingId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '302':
+          description: Redirect to the web confirmation page.
+          headers:
+            Location:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/v1/payments/fail:
+    get:
+      tags: [Payments]
+      summary: Post-payment failure landing (redirect only)
+      operationId: paymentFailRedirect
+      parameters:
+        - name: bookingId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '302':
+          description: Redirect to the web failure page.
+          headers:
+            Location:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/v1/payments/cancel:
+    get:
+      tags: [Payments]
+      summary: Post-payment cancellation landing (redirect only)
+      operationId: paymentCancelRedirect
+      parameters:
+        - name: bookingId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+      responses:
+        '302':
+          description: Redirect to the web cancellation page.
+          headers:
+            Location:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/v1/tickets/{ticketNumber}:
+    get:
+      tags: [Tickets]
+      summary: Get an issued ticket
+      operationId: getTicket
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TicketNumberPath'
+      responses:
+        '200':
+          description: Ticket detail. `qrPayload` is returned only to the booking owner.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/operator/bookings:
+    get:
+      tags: [Operator]
+      summary: List bookings on the operator's own trips (read-only)
+      operationId: listOperatorBookings
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: tripId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/BookingStatus'
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CreatedAtSort'
+      responses:
+        '200':
+          description: Paginated bookings scoped to the operator.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users
+      operationId: adminListUsers
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: q
+          in: query
+          description: Match on name or email.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+        - name: role
+          in: query
+          schema:
+            $ref: '#/components/schemas/Role'
+        - name: isActive
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [createdAt, email, role]
+            default: createdAt
+      responses:
+        '200':
+          description: Paginated user list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/users/{userId}:
+    get:
+      tags: [Admin]
+      summary: Get a user
+      operationId: adminGetUser
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserIdPath'
+      responses:
+        '200':
+          description: User detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/users/{userId}/role:
+    patch:
+      tags: [Admin]
+      summary: Change a user's role
+      operationId: adminUpdateUserRole
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleUpdateRequest'
+      responses:
+        '200':
+          description: Updated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/users/{userId}/status:
+    patch:
+      tags: [Admin]
+      summary: Activate or deactivate a user
+      operationId: adminUpdateUserStatus
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserStatusUpdateRequest'
+      responses:
+        '200':
+          description: Updated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/operators:
+    get:
+      tags: [Admin]
+      summary: List operators by status
+      operationId: adminListOperators
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/OperatorStatus'
+          description: Defaults to `pending`.
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated operator queue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorQueueList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/operators/{operatorId}/approve:
+    post:
+      tags: [Admin]
+      summary: Approve a pending operator
+      operationId: adminApproveOperator
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OperatorIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperatorDecisionRequest'
+      responses:
+        '200':
+          description: Operator approved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/operators/{operatorId}/reject:
+    post:
+      tags: [Admin]
+      summary: Reject a pending operator
+      operationId: adminRejectOperator
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OperatorIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperatorDecisionRequest'
+      responses:
+        '200':
+          description: Operator rejected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/operators/{operatorId}/suspend:
+    post:
+      tags: [Admin]
+      summary: Suspend an approved operator
+      operationId: adminSuspendOperator
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OperatorIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperatorDecisionRequest'
+      responses:
+        '200':
+          description: Operator suspended.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/operators/{operatorId}/reactivate:
+    post:
+      tags: [Admin]
+      summary: Reactivate a suspended operator
+      operationId: adminReactivateOperator
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OperatorIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperatorDecisionRequest'
+      responses:
+        '200':
+          description: Operator reactivated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/bookings:
+    get:
+      tags: [Admin]
+      summary: List all bookings
+      operationId: adminListBookings
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/BookingStatus'
+        - name: pnr
+          in: query
+          schema:
+            type: string
+            pattern: '^RT[0-9A-HJKMNP-TV-Z]{8}$'
+        - name: userId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: tripId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CreatedAtSort'
+      responses:
+        '200':
+          description: Paginated booking list with user and trip summaries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBookingList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/payments:
+    get:
+      tags: [Admin]
+      summary: List payment attempts for reconciliation
+      operationId: adminListPayments
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - name: needsReview
+          in: query
+          schema:
+            type: boolean
+        - name: bookingId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CreatedAtSort'
+      responses:
+        '200':
+          description: Paginated payment list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPaymentList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: List audit log entries
+      operationId: adminListAuditLogs
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: entityType
+          in: query
+          schema:
+            $ref: '#/components/schemas/AuditEntityType'
+        - name: entityId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: actorId
+          in: query
+          schema:
+            $ref: '#/components/schemas/ObjectId'
+        - name: action
+          in: query
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 64
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CreatedAtSort'
+      responses:
+        '200':
+          description: Paginated audit entries, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      operationId: getHealth
+      responses:
+        '200':
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe including a database ping
+      operationId: getReady
+      responses:
+        '200':
+          description: Ready to serve traffic.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+        '503':
+          description: Database ping failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: rt.session_token
+      description: Better Auth database session cookie (`__Secure-rt.session_token` in production), httpOnly, Secure, SameSite=Lax, 24-hour absolute expiry.
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    CreatedAtSort:
+      name: sort
+      in: query
+      schema:
+        type: string
+        enum: [createdAt]
+        default: createdAt
+    DateFrom:
+      name: from
+      in: query
+      schema:
+        type: string
+        format: date
+    DateTo:
+      name: to
+      in: query
+      schema:
+        type: string
+        format: date
+    StationIdPath:
+      name: stationId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    RouteIdPath:
+      name: routeId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    TrainIdPath:
+      name: trainId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    TripIdPath:
+      name: tripId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    BookingIdPath:
+      name: bookingId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    UserIdPath:
+      name: userId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    OperatorIdPath:
+      name: operatorId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    TicketNumberPath:
+      name: ticketNumber
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^TKT-[A-Z0-9]{8,16}$'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique per passenger. Same payload returns the original booking; a different payload returns 409.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{8,128}$'
+
+  responses:
+    BadRequest:
+      description: Request validation failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, invalid, expired, or revoked session.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Role, approval, or ownership check failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource not found or not visible.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: State or uniqueness conflict.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
+      description: Request body exceeds the configured limit.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: Unsupported request media type.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PaymentProviderError:
+      description: SSLCommerz is unavailable; the booking remains pending and seats stay held.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: Database or transaction unavailable after retries.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    ObjectId:
+      type: string
+      pattern: '^[a-f0-9]{24}$'
+      example: 665f1c2ab8f3a41234567890
+
+    ErrorDetail:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          example: passengers[0].phone
+        message:
+          type: string
+          example: Invalid phone number
+
+    Error:
+      type: object
+      required: [error, requestId]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_FAILED
+            message:
+              type: string
+              example: Request validation failed
+            details:
+              type: array
+              items:
+                $ref: '#/components/schemas/ErrorDetail'
+        requestId:
+          type: string
+          example: 01J8Z0K6Q4X9R2T7
+
+    Role:
+      type: string
+      enum: [passenger, operator, admin]
+
+    OperatorStatus:
+      type: string
+      enum: [none, pending, approved, rejected, suspended]
+
+    BookingStatus:
+      type: string
+      enum: [pending_payment, confirmed, expired, failed]
+
+    PaymentStatus:
+      type: string
+      enum: [initiated, success, failed, cancelled]
+
+    TicketStatus:
+      type: string
+      enum: [issued, void, used]
+
+    TripStatus:
+      type: string
+      enum: [draft, published, cancelled, completed]
+
+    SeatStatus:
+      type: string
+      enum: [available, held, booked]
+
+    AuditEntityType:
+      type: string
+      enum: [USER, STATION, TRAIN, ROUTE, SCHEDULE, BOOKING, PAYMENT]
+
+    User:
+      type: object
+      required: [id, name, email, role, operatorStatus, isActive, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          nullable: true
+          pattern: '^\+?[0-9]{10,15}$'
+        role:
+          $ref: '#/components/schemas/Role'
+        operatorStatus:
+          $ref: '#/components/schemas/OperatorStatus'
+        companyName:
+          type: string
+          nullable: true
+          maxLength: 120
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    AdminUser:
+      allOf:
+        - $ref: '#/components/schemas/User'
+        - type: object
+          properties:
+            lastLoginAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    SignUpRequest:
+      type: object
+      additionalProperties: false
+      required: [name, email, password]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          minLength: 8
+          maxLength: 128
+          description: Better Auth minimum is 8 characters. Never logged.
+
+    SignUpResponse:
+      type: object
+      required: [user]
+      properties:
+        token:
+          type: string
+          nullable: true
+          description: Null because `autoSignIn` is disabled.
+        user:
+          $ref: '#/components/schemas/User'
+
+    OperatorRegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [name, email, password, phone, companyName]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          minLength: 8
+          maxLength: 128
+          description: Better Auth minimum is 8 characters. Never logged.
+        phone:
+          type: string
+          pattern: '^\+?[0-9]{10,15}$'
+        companyName:
+          type: string
+          minLength: 2
+          maxLength: 120
+
+    SignInRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+
+    SignInResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+          description: Opaque Better Auth session token; also set as the httpOnly cookie.
+        user:
+          $ref: '#/components/schemas/User'
+        redirect:
+          type: boolean
+        url:
+          type: string
+          nullable: true
+
+    SessionInfo:
+      type: object
+      required: [id, token, userId, expiresAt, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        token:
+          type: string
+          readOnly: true
+        userId:
+          $ref: '#/components/schemas/ObjectId'
+        expiresAt:
+          type: string
+          format: date-time
+        ipAddress:
+          type: string
+          nullable: true
+        userAgent:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    GetSessionResponse:
+      type: object
+      properties:
+        session:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SessionInfo'
+        user:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/User'
+
+    AuthError:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+        code:
+          type: string
+          description: Better Auth error code, for example `USER_ALREADY_EXISTS` or `INVALID_EMAIL_OR_PASSWORD`.
+
+    ProfileUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        phone:
+          type: string
+          nullable: true
+          pattern: '^\+?[0-9]{10,15}$'
+        companyName:
+          type: string
+          nullable: true
+          minLength: 2
+          maxLength: 120
+
+    Station:
+      type: object
+      required: [id, code, name, city, isActive, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        code:
+          type: string
+          pattern: '^[A-Z0-9]{2,8}$'
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        city:
+          type: string
+          minLength: 2
+          maxLength: 80
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    StationRef:
+      type: object
+      required: [id, code, name, city]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        code:
+          type: string
+        name:
+          type: string
+        city:
+          type: string
+
+    StationCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [code, name, city]
+      properties:
+        code:
+          type: string
+          pattern: '^[A-Z0-9]{2,8}$'
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        city:
+          type: string
+          minLength: 2
+          maxLength: 80
+
+    StationUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        city:
+          type: string
+          minLength: 2
+          maxLength: 80
+        isActive:
+          type: boolean
+
+    StationList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Station'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    RouteStop:
+      type: object
+      required: [stationId, sequence, arrivalOffsetMinutes, departureOffsetMinutes]
+      properties:
+        stationId:
+          $ref: '#/components/schemas/ObjectId'
+        station:
+          $ref: '#/components/schemas/StationRef'
+        sequence:
+          type: integer
+          minimum: 1
+        arrivalOffsetMinutes:
+          type: integer
+          minimum: 0
+          maximum: 10080
+        departureOffsetMinutes:
+          type: integer
+          minimum: 0
+          maximum: 10080
+
+    RouteStopInput:
+      type: object
+      additionalProperties: false
+      required: [stationId, sequence, arrivalOffsetMinutes, departureOffsetMinutes]
+      properties:
+        stationId:
+          $ref: '#/components/schemas/ObjectId'
+        sequence:
+          type: integer
+          minimum: 1
+        arrivalOffsetMinutes:
+          type: integer
+          minimum: 0
+          maximum: 10080
+        departureOffsetMinutes:
+          type: integer
+          minimum: 0
+          maximum: 10080
+
+    Route:
+      type: object
+      required: [id, operatorId, code, name, originStation, destinationStation, stops, isActive, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        operatorId:
+          $ref: '#/components/schemas/ObjectId'
+        code:
+          type: string
+          pattern: '^[A-Z0-9-]{2,12}$'
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        originStation:
+          $ref: '#/components/schemas/StationRef'
+        destinationStation:
+          $ref: '#/components/schemas/StationRef'
+        stops:
+          type: array
+          minItems: 2
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/RouteStop'
+        distanceKm:
+          type: integer
+          nullable: true
+          minimum: 0
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    RouteCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [code, name, originStationId, destinationStationId, stops]
+      properties:
+        code:
+          type: string
+          pattern: '^[A-Z0-9-]{2,12}$'
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        originStationId:
+          $ref: '#/components/schemas/ObjectId'
+        destinationStationId:
+          $ref: '#/components/schemas/ObjectId'
+        stops:
+          type: array
+          minItems: 2
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/RouteStopInput'
+        distanceKm:
+          type: integer
+          minimum: 0
+          maximum: 5000
+        operatorId:
+          allOf:
+            - $ref: '#/components/schemas/ObjectId'
+          description: Admin only; required on admin create. Operators must omit it (derived from the token).
+
+    RouteUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        stops:
+          type: array
+          minItems: 2
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/RouteStopInput'
+        distanceKm:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 5000
+        isActive:
+          type: boolean
+
+    RouteList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Route'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    Train:
+      type: object
+      required: [id, operatorId, code, name, totalSeats, isActive, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        operatorId:
+          $ref: '#/components/schemas/ObjectId'
+        code:
+          type: string
+          pattern: '^[A-Z0-9-]{2,12}$'
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        totalSeats:
+          type: integer
+          minimum: 1
+          maximum: 65
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    TrainCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [code, name, totalSeats]
+      properties:
+        code:
+          type: string
+          pattern: '^[A-Z0-9-]{2,12}$'
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        totalSeats:
+          type: integer
+          minimum: 1
+          maximum: 65
+        operatorId:
+          allOf:
+            - $ref: '#/components/schemas/ObjectId'
+          description: Admin only; required on admin create. Operators must omit it (derived from the token).
+
+    TrainUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        totalSeats:
+          type: integer
+          minimum: 1
+          maximum: 65
+        isActive:
+          type: boolean
+
+    TrainList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Train'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    TrainRef:
+      type: object
+      required: [id, code, name]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        code:
+          type: string
+        name:
+          type: string
+
+    OperatorRef:
+      type: object
+      required: [id, companyName]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        companyName:
+          type: string
+
+    RouteRef:
+      type: object
+      required: [id, code, name]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        code:
+          type: string
+        name:
+          type: string
+
+    CoachConfig:
+      type: object
+      required: [code, travelClass, fare, seatCount, seatOrdinalStart]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 4
+        travelClass:
+          type: string
+          minLength: 1
+          maxLength: 40
+        fare:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        seatCount:
+          type: integer
+          minimum: 1
+          maximum: 65
+        seatOrdinalStart:
+          type: integer
+          minimum: 1
+          maximum: 65
+
+    CoachConfigInput:
+      type: object
+      additionalProperties: false
+      required: [code, travelClass, fare, seatCount]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 4
+        travelClass:
+          type: string
+          minLength: 1
+          maxLength: 40
+        fare:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        seatCount:
+          type: integer
+          minimum: 1
+          maximum: 65
+
+    Trip:
+      type: object
+      required: [id, operatorId, trainId, routeId, train, route, originStation, destinationStation, departureAt, arrivalAt, status, seatCount, coaches, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        operatorId:
+          $ref: '#/components/schemas/ObjectId'
+        trainId:
+          $ref: '#/components/schemas/ObjectId'
+        routeId:
+          $ref: '#/components/schemas/ObjectId'
+        train:
+          $ref: '#/components/schemas/TrainRef'
+        route:
+          $ref: '#/components/schemas/RouteRef'
+        originStation:
+          $ref: '#/components/schemas/StationRef'
+        destinationStation:
+          $ref: '#/components/schemas/StationRef'
+        departureAt:
+          type: string
+          format: date-time
+        arrivalAt:
+          type: string
+          format: date-time
+        status:
+          $ref: '#/components/schemas/TripStatus'
+        seatCount:
+          type: integer
+          minimum: 1
+          maximum: 65
+        availableSeatCount:
+          type: integer
+          minimum: 0
+          maximum: 65
+        coaches:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/CoachConfig'
+        publishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    TripCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [trainId, routeId, departureAt, arrivalAt, coaches]
+      properties:
+        trainId:
+          $ref: '#/components/schemas/ObjectId'
+        routeId:
+          $ref: '#/components/schemas/ObjectId'
+        departureAt:
+          type: string
+          format: date-time
+        arrivalAt:
+          type: string
+          format: date-time
+        coaches:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/CoachConfigInput'
+
+    TripUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        departureAt:
+          type: string
+          format: date-time
+        arrivalAt:
+          type: string
+          format: date-time
+        coaches:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/CoachConfigInput'
+
+    ClassAvailability:
+      type: object
+      required: [travelClass, minFare, availableSeats]
+      properties:
+        travelClass:
+          type: string
+        minFare:
+          type: integer
+          minimum: 0
+        availableSeats:
+          type: integer
+          minimum: 0
+          maximum: 65
+
+    TripSearchItem:
+      type: object
+      required: [id, train, operator, originStation, destinationStation, departureAt, arrivalAt, status, seatCount, availableSeatCount, minFare, classes]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        train:
+          $ref: '#/components/schemas/TrainRef'
+        operator:
+          $ref: '#/components/schemas/OperatorRef'
+        originStation:
+          $ref: '#/components/schemas/StationRef'
+        destinationStation:
+          $ref: '#/components/schemas/StationRef'
+        departureAt:
+          type: string
+          format: date-time
+        arrivalAt:
+          type: string
+          format: date-time
+        status:
+          $ref: '#/components/schemas/TripStatus'
+        seatCount:
+          type: integer
+          minimum: 1
+          maximum: 65
+        availableSeatCount:
+          type: integer
+          minimum: 0
+          maximum: 65
+        minFare:
+          type: integer
+          minimum: 0
+        classes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClassAvailability'
+
+    TripList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TripSearchItem'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    Seat:
+      type: object
+      required: [id, seatNumber, seatOrdinal, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        seatNumber:
+          type: integer
+          minimum: 1
+        seatOrdinal:
+          type: integer
+          minimum: 1
+          maximum: 65
+        status:
+          $ref: '#/components/schemas/SeatStatus'
+
+    CoachSeatMap:
+      type: object
+      required: [code, travelClass, fare, seats]
+      properties:
+        code:
+          type: string
+        travelClass:
+          type: string
+        fare:
+          type: integer
+          minimum: 0
+        seats:
+          type: array
+          items:
+            $ref: '#/components/schemas/Seat'
+
+    SeatAvailability:
+      type: object
+      required: [tripId, seatCount, availableCount, heldCount, bookedCount, coaches]
+      properties:
+        tripId:
+          $ref: '#/components/schemas/ObjectId'
+        seatCount:
+          type: integer
+          minimum: 1
+          maximum: 65
+        availableCount:
+          type: integer
+          minimum: 0
+        heldCount:
+          type: integer
+          minimum: 0
+        bookedCount:
+          type: integer
+          minimum: 0
+        coaches:
+          type: array
+          items:
+            $ref: '#/components/schemas/CoachSeatMap'
+
+    PassengerInput:
+      type: object
+      additionalProperties: false
+      required: [seatId, name, phone]
+      properties:
+        seatId:
+          $ref: '#/components/schemas/ObjectId'
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        phone:
+          type: string
+          pattern: '^\+?[0-9]{10,15}$'
+        nid:
+          type: string
+          minLength: 10
+          maxLength: 20
+          pattern: '^[A-Za-z0-9]+$'
+
+    Passenger:
+      type: object
+      required: [id, bookingId, tripId, seatId, coachCode, seatNumber, name, phone, fare, active, createdAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        bookingId:
+          $ref: '#/components/schemas/ObjectId'
+        tripId:
+          $ref: '#/components/schemas/ObjectId'
+        seatId:
+          $ref: '#/components/schemas/ObjectId'
+        coachCode:
+          type: string
+        seatNumber:
+          type: integer
+        name:
+          type: string
+        phone:
+          type: string
+        nid:
+          type: string
+          nullable: true
+        fare:
+          type: integer
+          minimum: 0
+        active:
+          type: boolean
+        ticketId:
+          $ref: '#/components/schemas/ObjectId'
+        createdAt:
+          type: string
+          format: date-time
+
+    PassengerList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Passenger'
+
+    BookingCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [tripId, passengers]
+      properties:
+        tripId:
+          $ref: '#/components/schemas/ObjectId'
+        passengers:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/PassengerInput'
+
+    PaymentSession:
+      type: object
+      required: [paymentId, bookingId, tranId, amount, currency, checkoutUrl, expiresAt]
+      properties:
+        paymentId:
+          $ref: '#/components/schemas/ObjectId'
+        bookingId:
+          $ref: '#/components/schemas/ObjectId'
+        tranId:
+          type: string
+        amount:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          enum: [BDT]
+        checkoutUrl:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+
+    Booking:
+      type: object
+      required: [id, pnr, userId, tripId, operatorId, status, totalAmount, currency, seatCount, holdExpiresAt, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        pnr:
+          type: string
+          pattern: '^RT[0-9A-HJKMNP-TV-Z]{8}$'
+          example: RT7QK2M9XZ
+        userId:
+          $ref: '#/components/schemas/ObjectId'
+        tripId:
+          $ref: '#/components/schemas/ObjectId'
+        operatorId:
+          $ref: '#/components/schemas/ObjectId'
+        status:
+          $ref: '#/components/schemas/BookingStatus'
+        totalAmount:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          enum: [BDT]
+        seatCount:
+          type: integer
+          minimum: 1
+          maximum: 6
+        holdExpiresAt:
+          type: string
+          format: date-time
+        confirmedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    BookingCreated:
+      allOf:
+        - $ref: '#/components/schemas/Booking'
+        - type: object
+          properties:
+            payment:
+              type: object
+              allOf:
+                - $ref: '#/components/schemas/PaymentSession'
+              nullable: true
+              description: Null when SSLCommerz session creation failed; retry via `POST /bookings/{bookingId}/payments`.
+
+    TripSummary:
+      type: object
+      required: [id, departureAt, arrivalAt, train, originStation, destinationStation]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        departureAt:
+          type: string
+          format: date-time
+        arrivalAt:
+          type: string
+          format: date-time
+        train:
+          $ref: '#/components/schemas/TrainRef'
+        originStation:
+          $ref: '#/components/schemas/StationRef'
+        destinationStation:
+          $ref: '#/components/schemas/StationRef'
+
+    BookingSummary:
+      type: object
+      required: [id, pnr, status, totalAmount, currency, seatCount, holdExpiresAt, createdAt, trip]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        pnr:
+          type: string
+          pattern: '^RT[0-9A-HJKMNP-TV-Z]{8}$'
+          example: RT7QK2M9XZ
+        status:
+          $ref: '#/components/schemas/BookingStatus'
+        totalAmount:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          enum: [BDT]
+        seatCount:
+          type: integer
+        holdExpiresAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        trip:
+          $ref: '#/components/schemas/TripSummary'
+
+    BookingDetail:
+      allOf:
+        - $ref: '#/components/schemas/Booking'
+        - type: object
+          required: [trip, passengers, tickets]
+          properties:
+            trip:
+              $ref: '#/components/schemas/TripSummary'
+            passengers:
+              type: array
+              items:
+                $ref: '#/components/schemas/Passenger'
+            tickets:
+              type: array
+              items:
+                $ref: '#/components/schemas/Ticket'
+
+    BookingList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BookingSummary'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    Ticket:
+      type: object
+      required: [id, ticketNumber, bookingId, passengerId, tripId, seat, status, issuedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        ticketNumber:
+          type: string
+          pattern: '^TKT-[A-Z0-9]{8,16}$'
+        bookingId:
+          $ref: '#/components/schemas/ObjectId'
+        passengerId:
+          $ref: '#/components/schemas/ObjectId'
+        tripId:
+          $ref: '#/components/schemas/ObjectId'
+        seat:
+          type: object
+          required: [coachCode, seatNumber]
+          properties:
+            coachCode:
+              type: string
+            seatNumber:
+              type: integer
+        status:
+          $ref: '#/components/schemas/TicketStatus'
+        issuedAt:
+          type: string
+          format: date-time
+        qrPayload:
+          type: string
+          nullable: true
+          maxLength: 2048
+
+    TicketList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Ticket'
+
+    PaymentSummary:
+      type: object
+      required: [id, bookingId, tranId, amount, currency, status, needsReview, createdAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        bookingId:
+          $ref: '#/components/schemas/ObjectId'
+        tranId:
+          type: string
+        amount:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          enum: [BDT]
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        needsReview:
+          type: boolean
+        validatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    AdminPaymentList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentSummary'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    AdminUserList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUser'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    OperatorQueueList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUser'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    RoleUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+
+    UserStatusUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [isActive]
+      properties:
+        isActive:
+          type: boolean
+
+    OperatorDecisionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+
+    AdminBookingItem:
+      allOf:
+        - $ref: '#/components/schemas/BookingSummary'
+        - type: object
+          required: [user]
+          properties:
+            user:
+              type: object
+              required: [id, name, email]
+              properties:
+                id:
+                  $ref: '#/components/schemas/ObjectId'
+                name:
+                  type: string
+                email:
+                  type: string
+                  format: email
+
+    AdminBookingList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminBookingItem'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    AuditLog:
+      type: object
+      required: [id, actorRole, action, entityType, entityId, createdAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        actorId:
+          type: string
+          allOf:
+            - $ref: '#/components/schemas/ObjectId'
+          nullable: true
+          description: Null for system-initiated actions.
+        actorRole:
+          $ref: '#/components/schemas/Role'
+        action:
+          type: string
+        entityType:
+          $ref: '#/components/schemas/AuditEntityType'
+        entityId:
+          $ref: '#/components/schemas/ObjectId'
+        before:
+          type: object
+          nullable: true
+        after:
+          type: object
+          nullable: true
+        ip:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    AuditLogList:
+      type: object
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLog'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        totalPages:
+          type: integer
+
+    HealthResponse:
+      type: object
+      required: [status, uptimeSeconds]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        uptimeSeconds:
+          type: integer
+          minimum: 0
+
+    ReadyResponse:
+      type: object
+      required: [status, database]
+      properties:
+        status:
+          type: string
+          enum: [ready, unavailable]
+        database:
+          type: string
+          enum: [ok, error]
