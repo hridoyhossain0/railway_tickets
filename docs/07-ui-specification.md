@@ -37,7 +37,7 @@
 | Passenger | Mobile, often under time pressure | Wants a specific seat and a trustworthy payment | Seat choice, 10-minute hold clarity, payment recovery, easy ticket access. |
 | Operator staff | Desktop or tablet at an office | Managing schedules and manifests | Fast data entry, guardrails on published trips, read-only booking support. |
 | Administrator | Desktop | Oversight and exception handling | Queues, clear consequences, role/ownership control, immutable audit trail. |
-| Support/ops reader | Desktop | Investigating a booking or payment | Find by PNR, ticket number, user, trip, or payment reference without exposing secrets. |
+| Admin on support duty | Desktop | Investigating a booking or payment | Find by PNR, ticket number, user, trip, or payment reference without exposing secrets. |
 
 ### 1.3 Experience rules
 
@@ -58,7 +58,7 @@
 |---|---|
 | Search completion | A first-time visitor can run a valid search without help. |
 | Booking comprehension | In usability testing, users can explain the 10-minute hold and why a redirect is not confirmation. |
-| Payment recovery | A failed or cancelled payment always offers retry while the hold is valid, or a clear "book again" path. |
+| Payment recovery | A failed or cancelled payment offers retry only while the booking is still `pending_payment` and within its hold; otherwise it offers a clear "book again" path. |
 | Accessibility | All MVP flows completable keyboard-only; no critical axe violations; 200% zoom without loss of function. |
 | Performance perception | Route-level skeletons, no layout shift from late-loading summaries, LCP ≤ 2.5 s on a mid-range mobile connection. |
 | Trust | No screen states "confirmed" or "paid" before the API returns the corresponding state. |
@@ -204,7 +204,7 @@ Rules:
 | Language | English only in the MVP; Unicode names are fully supported. No RTL or Bangla UI localisation. |
 | Time zone | All journey times are Asia/Dhaka (GMT+6). Show "Asia/Dhaka" in checkout, confirmation, and ticket fine print. |
 | Time format | 24-hour, e.g. `06:00`. Do not use AM/PM in timetable data. |
-| Date format | `Fri, 10 Dec 2026` in prose; `10 Dec` in compact rows; `YYYY-MM-DD` only in URLs and date inputs. |
+| Date format | `Thu, 10 Dec 2026` in prose; `10 Dec` in compact rows; `YYYY-MM-DD` only in URLs and date inputs. |
 | Duration | `6h 30m`; never `6.5 hours`. |
 | Money | `৳450` with no space; totals as `৳1,350`. Use `BDT` in admin tables and fine print. Do not show decimals. |
 | Phone | Display as entered after normalisation; helper example `01712345678` or `+8801712345678`. |
@@ -284,6 +284,9 @@ The MVP targets **WCAG 2.1 AA**.
 - `/admin/stations` — Station catalog (UI-21)
 - `/admin/stations/new` — Create station
 - `/admin/stations/[stationId]` — Edit station
+- `/admin/routes` — Route oversight (UI-22)
+- `/admin/routes/new` — Create route
+- `/admin/routes/[routeId]` — Admin route detail
 - `/admin/trains` — Train oversight (UI-22)
 - `/admin/trains/[trainId]` — Admin train detail
 - `/admin/trips` — Trip oversight (UI-22)
@@ -382,7 +385,7 @@ Additional route rules:
 |---|---|
 | Overview | Overview |
 | People | Users, Operators |
-| Catalog | Stations, Trains, Trips |
+| Catalog | Stations, Routes, Trains, Trips |
 | Commerce | Bookings, Payments |
 | Governance | Audit log |
 | Account | Account, View public site |
@@ -742,7 +745,7 @@ Phone is collected later in **Account**; it is not part of passenger sign-up in 
 | # | Section | Content and behaviour |
 |---|---|---|
 | 1 | Compact search band | From, To, Date, Search; sticky below the header on desktop; collapsed summary on mobile with "Edit search" |
-| 2 | Route summary | "Dhaka → Chattogram · Fri, 10 Dec 2026" and result count; "Change search" link on mobile |
+| 2 | Route summary | "Dhaka → Chattogram · Thu, 10 Dec 2026" and result count; "Change search" link on mobile |
 | 3 | Controls | Sort: Departure (earliest) / Lowest fare. Filter: minimum available seats. Active class filter chip when present. |
 | 4 | Filter panel | Desktop left rail; mobile bottom sheet triggered by "Filter" |
 | 5 | Results list | One card per trip, ordered by the selected sort |
@@ -863,7 +866,7 @@ Phone is collected later in **Account**; it is not part of passenger sign-up in 
 **Fare summary**
 
 - Desktop: 320 px sticky card in the right column. Mobile: sticky bottom bar; tapping the total opens a summary sheet.
-- Shows each selected seat as "Coach A · Seat 12 · ৳450", subtotal, and total. The total is labelled "Total (confirmed when the booking is created)".
+- Shows each selected seat as "Coach A · Seat 12 · ৳450", subtotal, and total. The total is labelled "Total (calculated by the server when the booking is created)".
 - Continue button: "Continue to passenger details". Disabled when no seats are selected, with helper "Select at least one seat."
 - Hold explanation: "Your seats are held for 10 minutes once you continue and create the booking."
 - If the user is signed out: Continue goes to sign-in with a return URL that preserves the trip and selected seats. After sign-in, the page restores the selection and revalidates availability.
@@ -1164,6 +1167,8 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 **Access:** Booking owner, admin, or the operator who owns the trip
 **Primary API:** `GET /tickets/{ticketNumber}`, then `GET /bookings/{ticket.bookingId}` and `GET /trips/{booking.tripId}` for PNR, journey, passenger, fare, and class context.
 
+**Data dependency:** the ticket endpoint alone does not include PNR, journey, passenger name, or fare. Fetch the booking detail after the ticket resolves. Fetch the trip only for coach/class enrichment; a `cancelled` or `draft` trip is not readable by a passenger, so omit the class when that call returns `403` instead of blocking the ticket.
+
 **Purpose:** Provide a clear, printable e-ticket that can be presented when requested, while protecting the QR payload and passenger data.
 
 **Layout:** centred document card, max 760 px, on a light page. The card looks like a ticket, not a marketing panel. On desktop, journey details sit left and the QR/actions right; on mobile everything stacks.
@@ -1174,7 +1179,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 |---|---|---|
 | 1 | Document header | Wordmark, "E-Ticket", ticket number, status badge |
 | 2 | Journey | Train name and code, date, origin → destination, departure/arrival, duration |
-| 3 | Passenger and seat | Passenger name, coach, seat number, class, fare |
+| 3 | Passenger and seat | Passenger name, coach, seat number, fare; class when the trip detail is readable |
 | 4 | Booking reference | PNR with copy action; booking link |
 | 5 | QR (owner; admin if returned) | QR code, short instruction, ticket number |
 | 6 | Status notice | Valid, used, or void explanation |
@@ -1218,7 +1223,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 - White background; black text; borders remain visible in grayscale.
 - Keep the QR at least 35 mm square.
 - Show PNR, ticket number, passenger, train, date, route, coach/seat, fare, and status.
-- Add a print timestamp and the page URL in small type in the footer if helpful for records.
+- Add a print timestamp and the ticket number in small type in the footer.
 
 **Loading/empty/error**
 
@@ -1265,7 +1270,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 **Attention banner**
 
 - Priority 1: a `pending_payment` booking with a valid hold. Show route, date, "Awaiting payment", countdown, and **Complete payment**.
-- Priority 2: the nearest `confirmed` booking with a future departure. Show route, date, PNR, and **View booking**; show **View ticket** only when that booking's ticket list is already loaded for the banner.
+- Priority 2: the nearest `confirmed` booking with a future departure among the loaded bookings. If none is loaded, omit the banner rather than paging through history; do not build an unsupported departure-date filter. Show route, date, PNR, and **View booking**; show **View ticket** only when that booking's ticket list is already loaded for the banner.
 - If neither exists, the banner is omitted; do not reserve an empty card.
 - The banner is not dismissible; it disappears when the state changes.
 - Do not expose another passenger's booking or a booking the user cannot access.
@@ -1368,7 +1373,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 
 **Passenger manifest**
 
-- Columns: passenger name, mobile, coach/seat, class, fare, NID.
+- Columns: passenger name, mobile, coach/seat, class, fare, NID. Class is derived from the trip coaches when the trip detail is readable; omit it for cancelled trips the viewer cannot read rather than blocking the manifest.
 - Owner sees their own NID masked by default with a "Show" toggle; never print it on the ticket.
 - Operator sees name, phone, and masked NID (`****1234`); admin sees full data with a clear "Admin view" label.
 - No edit controls; the manifest is immutable (API-6). If an edit is requested, the copy explains that changes are not available and a new booking is required.
@@ -1395,7 +1400,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 |---|---|
 | Owner | Complete payment (pending), View ticket, Copy PNR, Back to bookings |
 | Operator (own trip) | View ticket (limited), Back to operator bookings; no pay/edit |
-| Admin | View ticket (full), View payments filtered by booking, Back to admin bookings; no pay/edit |
+| Admin | View ticket (full when `qrPayload` is returned), View payments filtered by booking, Back to admin bookings; no pay/edit |
 
 **Loading/error**
 
@@ -1496,7 +1501,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 
 **Errors**
 
-- `409 RESOURCE_IN_USE`: "This train is used by a trip and can't be deactivated." Link to trips filtered by this train if available.
+- `409 RESOURCE_IN_USE`: "This train is used by a trip and can't be deactivated." Show a link to Trips; the operator can locate affected trips from the trip list.
 - `409 CONFLICT` duplicate code: inline under Code.
 - `403 OPERATOR_NOT_APPROVED`/`SUSPENDED`: banner + modal; refresh.
 - `503`: retry; preserve values.
@@ -1646,8 +1651,8 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 |---|---|---|
 | 1 | Header | "Admin console", "Signed in as {name}" |
 | 2 | Stat tiles | Pending operator approvals, Payments needing review, Bookings created today, Active users |
-| 3 | Operator queue | Five pending applications with company, contact, submitted date, "Review" |
-| 4 | Payment review | Five `needsReview` payments with booking reference, amount, created, "Inspect" |
+| 3 | Operator queue | Five pending applications with company, contact, created date, "Review" |
+| 4 | Payment review | Five `needsReview` payments with booking ID, amount, created, "Inspect" |
 | 5 | Recent audit | Five latest entries with actor, action, entity, time, "View log" |
 | 6 | Quick actions | Review operators, Review payments, Add station, Open audit log |
 
@@ -1676,14 +1681,14 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 | Operator data | Company name and operator status when role is operator |
 | Role action | Select `passenger`, `operator`, or `admin`; confirmation explains the access change and session revocation |
 | Status action | Activate/deactivate; confirmation explains that existing sessions are revoked |
-| Recent activity | Audit entries for this user, if available; otherwise omit the section |
+| Related audit | Optional: recent audit entries where this user is the actor (`actorId`) or the entity (`entityType=USER&entityId={userId}`), loaded via `GET /admin/audit-logs`; omit the section if not loaded |
 
 **Role change rules**
 
 - Confirm dialog: "Change {name}'s role from {old} to {new}? Their existing sessions will be ended and access will change immediately."
 - Changing a user to `operator` sets `operatorStatus: approved` per the API; state this in the dialog.
 - An admin cannot change their own role. Hide the control on their own record; if the API returns `409`, explain and refresh.
-- Demoting the last active admin returns `409 CONFLICT`; show "At least one active admin is required." and keep the current role.
+- If demotion is rejected with `409 CONFLICT`, show "At least one active admin is required." and keep the current role.
 - After success, update the record from the response and show a toast; do not assume the change.
 
 **Status change rules**
@@ -1701,8 +1706,8 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 **Queue and list**
 
 - Default tab: Pending. Tabs: Pending, Approved, Rejected, Suspended. Each maps to `status`.
-- Table columns: company, contact name, email, phone, status, submitted date, actions.
-- The operator list endpoint has no sort parameter. Keep the API order, do not offer a sort control, and show the submitted date.
+- Table columns: company, contact name, email, phone, status, created date, actions.
+- The operator list endpoint has no sort parameter. Keep the API order, do not offer a sort control, and show the created date (`createdAt`).
 - Empty: "No pending operator applications." / "No operators with this status."
 - Rejected operators are listed for oversight but have no transition action.
 
@@ -1714,7 +1719,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 | Operator status | Badge and plain-language explanation of what the state allows |
 | Review action | Approve/Reject for pending; Suspend for approved; Reactivate for suspended |
 | Reason | Optional textarea, max 500 characters, included in the audit entry |
-| Activity | Recent audit entries for the operator, if available |
+| Related audit | Optional: audit entries where the operator is the actor (`actorId`) or the entity (`entityType=USER&entityId={operatorId}`), loaded via `GET /admin/audit-logs`; omit if not loaded |
 
 **Transitions**
 
@@ -1756,18 +1761,18 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 | Active | Edit only | Toggle |
 
 - Delete is a **soft deactivate**; label the action "Deactivate", not "Delete".
-- `409 RESOURCE_IN_USE`: "This station is used by an active route and can't be deactivated." Link to routes if available.
+- `409 RESOURCE_IN_USE`: "This station is used by an active route and can't be deactivated." Show a link to Routes; the admin can locate affected routes from the route list.
 - Duplicate code: inline under Code.
 - All changes are audited. Show a short "Admin changes are recorded" note near the save action.
 - Empty: "No stations yet." CTA "Add the first station".
 
-#### 4.14.5 Catalog oversight: trains and trips (UI-22)
+#### 4.14.5 Catalog oversight: routes, trains, and trips (UI-22)
 
-**Routes:** `/admin/trains`, `/admin/trains/[trainId]`, `/admin/trips`, `/admin/trips/[tripId]`
+**Routes:** `/admin/routes`, `/admin/routes/new`, `/admin/routes/[routeId]`, `/admin/trains`, `/admin/trains/[trainId]`, `/admin/trips`, `/admin/trips/[tripId]`
 
-- Reuse the operator train and trip components in an **admin-scoped variant**.
-- List variants add an **Operator** column showing the operator ID, or the company name when it is already cached from the operator list, plus an operator filter (`operatorId`).
-- Admin create forms require an operator selection before a train can be created. For trips, choose the operator, then a train and route owned by that operator; the server derives ownership from the train.
+- Reuse the operator route, train, and trip components in an **admin-scoped variant**.
+- List variants add an **Operator** column showing the operator ID, plus an operator filter (`operatorId`). The admin train/trip detail can resolve the company name through `GET /admin/users/{operatorId}`.
+- Admin create forms require an operator selection. Routes and trains need `operatorId` in the create body; for trips, choose the operator, then a train and route owned by that operator; the server derives ownership from the train.
 - Show an "Admin action" label near save/publish/cancel; the audit log records the actor.
 - All structural rules are identical to §4.13.2–§4.13.4: published trips are immutable; cancellation requires zero confirmed bookings; draft deletion is permanent; 409 errors are explained inline.
 - Admin does not get a separate booking-creation screen.
@@ -1785,7 +1790,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 
 **Detail**
 
-- Read-only header: PNR, status, user (resolved from `userId`), trip, operator ID, total.
+- Read-only header: PNR, status, user (resolved from `userId` through `GET /admin/users/{userId}` when needed), trip, operator ID, total.
 - Manifest: passenger name, phone, coach/seat, class, fare, NID (admin view).
 - Tickets: number, passenger, seat, status; link to ticket.
 - Payments: link to `/admin/payments?bookingId=…`; do not imply payment capture controls.
@@ -1844,6 +1849,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 | Changes | Before/after key–value diff, redacted by the server |
 | Context | IP/request context only if returned and appropriate for admin display |
 
+- Entity links use existing routes only: `USER` → user detail, `STATION` → station edit, `TRAIN` → train detail, `ROUTE` → route detail, `SCHEDULE` → trip detail, `BOOKING` → booking detail, `PAYMENT` → payments filtered by booking. Omit the link when the target record is unavailable.
 - Never render unredacted secrets, password hashes, session tokens, service tokens, or full payment payloads. If the API returns a redacted value, show it as-is.
 - Do not offer CSV/PDF export; no endpoint exists.
 - Empty: "No audit entries match these filters."
@@ -1879,7 +1885,7 @@ Label: **"I've checked the names and mobile numbers. The passenger manifest can'
 |---|---|---|
 | 1 | Header | "Account", role badge, sign-in email |
 | 2 | Profile form | Name, phone, company name (operators only) |
-| 3 | Read-only identity | Email, role, operator status, account created date |
+| 3 | Read-only identity | Email, role, account created date; company and operator status for operators only |
 | 4 | Save | Primary save; inline success/error |
 | 5 | Scope note | Email, password, and role changes are not available here |
 
@@ -2103,7 +2109,7 @@ Design at 320 px first for booking flows. No layout may require horizontal scrol
 When space is constrained, remove in this order:
 
 1. Decorative imagery and non-essential supporting copy.
-2. Secondary metadata (operator code, route name).
+2. Secondary metadata (train code, route name).
 3. Secondary actions (move into an overflow menu).
 4. Never remove: PNR, status, departure time, origin/destination, seat, fare, total, hold timer, primary action.
 
@@ -2218,7 +2224,7 @@ Global rules:
 | Payment succeeds, IPN delayed | Confirmation pending: "We're still confirming. Don't pay again." Refresh; stop polling after 30 s. |
 | Payment succeeds after hold expiry | Booking stays `expired`; the payment is flagged `needsReview` for admins. The passenger sees the expired state, with no refund promise and no "under review" claim. |
 | Payment fails | Booking `failed`; seats released; "Book again." |
-| Payment cancelled | Booking may remain pending until expiry; "Try again while the hold is valid." |
+| Payment cancelled | Booking may remain pending until expiry; "Try again while the hold is valid." If the verified state becomes `failed`, switch to the failed state and offer "Book again" instead. |
 | Hold expires while on checkout | Refetch, then expired panel; Pay disabled; "Book again." |
 | Seat taken between selection and booking | Refetch availability, diff the selected seat IDs, and list lost seats when possible; return to the refreshed trip and preserve remaining selection. |
 | Second pending booking for same trip | Dialog with existing booking link; no duplicate. |
@@ -2228,6 +2234,7 @@ Global rules:
 ### 7.6 Authentication and session states
 
 - Signed-out protected route: redirect to login with a validated `next` URL.
+- The session cookie is httpOnly and is never read or written by client JavaScript; the UI resolves identity through `GET /api/auth/get-session` on the gateway and never stores a session token in browser storage.
 - Signed-in wrong role: 403 page inside the current shell, with a link to the user's role home.
 - Session expired mid-form: modal if the page can preserve state; otherwise redirect with a clear warning that unsaved passenger details will be lost.
 - Rejected operator: login denied; no console access.
@@ -2341,12 +2348,13 @@ These are UI-level decisions. Items marked **Proposed** do not change the approv
 | UD-9 | "Download ticket" is labelled "Print / Save as PDF" because no PDF endpoint exists. | Following API | Browser print is the only export. |
 | UD-10 | Payment verification polls for up to 30 seconds, then shows "confirmation pending". | Proposed | Avoids indefinite spinners; needs confirmation of operational timing. |
 | UD-11 | Hide self-deactivation in the admin UI even though the API only blocks self-role change. | Proposed | Prevents admin lockout; requires product confirmation. |
-| UD-12 | Ticket QR is visible to the owner and admin, hidden from operators; "used" hides the QR, "void" hides the QR. | Proposed | Aligns with the API's owner/operator distinction; admin access needs confirmation. |
+| UD-12 | Ticket QR is visible to the owner, and to an admin only when the API returns `qrPayload`; hidden from operators. "Used" and "void" hide the QR. | Proposed | Follows the API's owner/operator distinction; admin access still needs confirmation. |
 | UD-13 | Pending and suspended operators see a read-only console with a banner instead of a generic 403. | Proposed | Better comprehension; the bookings list is unavailable to them (API `403`), and writes remain blocked. |
 | UD-14 | No email/SMS delivery promises, no "check your email" screen. | Following approved scope | Notifications are out of MVP. |
 | UD-15 | No cancellation/refund actions, including in admin; payment review is read-only. | Following approved scope | Avoids implying unsupported operations. |
 | UD-16 | No dark mode in the MVP. | Proposed | Light theme only; tokens are structured for a future theme. |
 | UD-17 | Use a 24-hour clock and Asia/Dhaka everywhere; no locale switcher. | Proposed | Matches timetable clarity; confirm user preference. |
+| UD-18 | English-only interface in the MVP; Unicode and Bangla names are supported as data. | Following approved scope | Localisation and RTL are out of MVP scope. |
 
 ### 9.1 Open questions for confirmation
 
@@ -2407,7 +2415,7 @@ These are UI-level decisions. Items marked **Proposed** do not change the approv
 |---|---|
 | AC-2 | `SEAT_TAKEN` dialog lists lost seats; no oversell copy |
 | AC-3 | Countdown, refresh on focus, expired panel after server confirmation |
-| AC-7 | "Try payment again" without a new booking |
+| AC-7 | "Try payment again" only while the booking remains `pending_payment` within its hold; no second booking is created |
 | AC-8 | Expired state disables payment and offers a new booking |
 | AC-9/10/11 | Generic 403 screens; no existence hints |
 | AC-13 | Error summary and field-level validation |
