@@ -1,5 +1,7 @@
 # 10 — Product Backlog (MVP)
 
+**Status:** Complete
+
 ## Scope
 
 This backlog is derived from the approved use cases and acceptance criteria in `docs/08-use-cases.md` and `docs/09-acceptance-criteria.md`. It covers backend, frontend, database, authentication, security, testing, documentation, and deployment items. Out-of-scope features (refunds, email/SMS, OAuth/MFA, real-time seat maps, reports/analytics, mobile/offline, waiting lists, discounts, promo codes) are not included.

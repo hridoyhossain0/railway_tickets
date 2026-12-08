@@ -1,7 +1,7 @@
 # 05 — REST API Specification (MVP)
 
 **Project:** Railway Ticket Booking System  
-**Status:** Draft for review  
+**Status:** Complete
 **Version:** 2.0  
 **Date:** 2026-12-04  
 **References:** `AGENTS.md`, `docs/PROJECT-CONTEXT.md`, `docs/01-requirements.md`, `docs/02-architecture.md`, `docs/03-data-model.md`, `docs/04-database-design.md`  
@@ -25,14 +25,14 @@
 | Status casing | API uses lowercase snake values (e.g. `pending_payment`); DB enums are uppercase (mapping in §6.2) |
 | Unknown request fields | Rejected with `400 VALIDATION_FAILED` |
 | Nulls | Optional fields may be `null` unless marked non-nullable |
-| Resource naming | `/trips` is the canonical REST resource for a dated departure; the persisted entity is the Prisma `Schedule` model (AD-2) |
+| Resource naming | `/trips` is the canonical REST resource for a dated departure; the persisted entity is the MongoDB `schedules` collection (AD-2) |
 | Path parameter names | This document writes `{id}` for readability; `openapi.yaml` uses resource-specific names (`{stationId}`, `{tripId}`, `{bookingId}`, `{userId}`, `{operatorId}`) |
 
-**Terminology mapping (AD-2).** The contract uses the API column everywhere; services map it to the Prisma column inside the data-access layer.
+**Terminology mapping (AD-2).** The contract uses the API column everywhere; services map it to the MongoDB column inside the data-access layer.
 
-| Concept | API (paths, payloads, schemas) | Prisma/MongoDB |
+| Concept | API (paths, payloads, schemas) | MongoDB |
 |---|---|---|
-| Dated departure | `trip`, `tripId`, `Trip`, `TripStatus` | `Schedule`, `scheduleId`, `ScheduleStatus` |
+| Dated departure | `trip`, `tripId`, `Trip`, `TripStatus` | `schedules`, `_id`, `status` |
 | Audit entity type | `SCHEDULE` (enum value mirrored from persistence) | `AuditEntityType.SCHEDULE` |
 | Error codes | `TRIP_PUBLISHED`, `TRIP_HAS_BOOKINGS` | n/a (API-only codes) |
 
@@ -485,7 +485,7 @@ Status codes: 200/201/204; 400; 401; 403; 404; 409.
 
 ### 9.6 Trips
 
-Model: API `Trip` maps 1:1 to the Prisma `Schedule` model (see §1). Shape: `{ id, operatorId, trainId, routeId, train, route, originStation, destinationStation, departureAt, arrivalAt, status, seatCount, coaches, availableSeatCount?, publishedAt, createdAt, updatedAt }`.
+Model: API `Trip` maps 1:1 to the MongoDB `schedules` collection (see §1). Shape: `{ id, operatorId, trainId, routeId, train, route, originStation, destinationStation, departureAt, arrivalAt, status, seatCount, coaches, availableSeatCount?, publishedAt, createdAt, updatedAt }`.
 
 #### `GET /trips` — search
 
@@ -737,7 +737,7 @@ Rules:
 | Method | Path | Success |
 |---|---|---|
 | GET | `/health` | 200 `{ "status": "ok", "uptimeSeconds": 1234 }` |
-| GET | `/ready` | 200 `{ "status": "ready", "database": "ok" }`; 503 `{ "status": "unavailable", "database": "error" }` when the Prisma ping fails |
+| GET | `/ready` | 200 `{ "status": "ready", "database": "ok" }`; 503 `{ "status": "unavailable", "database": "error" }` when the MongoDB ping fails |
 
 Health endpoints are outside `/api/v1`, unauthenticated, and return no secrets. The readiness `503` body is the probe payload above, not the standard error envelope, because orchestrators consume it directly; unexpected liveness failures still use the standard `500 INTERNAL_ERROR` envelope.
 
@@ -755,7 +755,7 @@ Health endpoints are outside `/api/v1`, unauthenticated, and return no secrets. 
 | Train/route code | `^[A-Z0-9-]{2,12}$` |
 | PNR | Server-generated `^RT[0-9A-HJKMNP-TV-Z]{8}$` (AD-7); read-only to clients |
 | Ticket number | Server-generated `^TKT-[A-Z0-9]{8,16}$`; used only as a lookup path parameter |
-| `tripId` | `^[a-f0-9]{24}$`; maps to Prisma `Schedule.id` (`scheduleId`) |
+| `tripId` | `^[a-f0-9]{24}$`; maps to MongoDB `schedules._id` (`scheduleId`) |
 | Date | `^\d{4}-\d{2}-\d{2}$`, valid calendar date, Asia/Dhaka day bounds |
 | Date-time | ISO 8601 with timezone; normalized to UTC |
 | Money | Integer ≥ 0; max 1,000,000 per fare |
@@ -797,11 +797,11 @@ Zod is the single source of truth for these shapes in `packages/contracts`; the 
 | Concern | Behaviour |
 |---|---|
 | Booking replay | `(userId, idempotencyKey)` unique; same payload → 200 original, different → 409 |
-| Seat race | Conditional `updateMany` inside a Prisma transaction; loser gets `409 SEAT_TAKEN` |
+| Seat race | Conditional `updateMany` inside a MongoDB transaction; loser gets `409 SEAT_TAKEN` |
 | Payment replay | `paymentEvents.dedupeKey` unique; duplicate IPN returns 200 and changes nothing |
 | Confirm vs expiry | Both claim `pending_payment`; exactly one wins |
 | Admin double-approval | Conditional status transition; second call returns 409 |
-| Retry policy | `P2034` retried up to 3 times; then 409/503 |
+| Retry policy | Transaction conflict retried up to 3 times; then 409/503 |
 
 ---
 
@@ -848,7 +848,7 @@ Zod is the single source of truth for these shapes in `packages/contracts`; the 
 | API-6 | Passenger edits | Manifest is immutable after booking creation | Confirm whether edits during `pending_payment` are required |
 | API-7 | Operator booking visibility | Read-only via `/operator/bookings`; NID masked | Confirm operators need passenger phone for manifests |
 | API-8 | Admin payment list | Read-only reconciliation; no manual confirm/refund endpoint | Confirm manual review actions are out of MVP |
-| API-9 | REST resource naming | `/trips` is the canonical public resource (AD-2); payload `tripId` maps to Prisma `Schedule.id`. This supersedes the `/schedules` wording in earlier drafts. | Resolved by AD-2 |
+| API-9 | REST resource naming | `/trips` is the canonical public resource (AD-2); payload `tripId` maps to MongoDB `schedules._id`. This supersedes the `/schedules` wording in earlier drafts. | Resolved by AD-2 |
 | API-10 | Rate-limit headers | Standard `RateLimit-*` names | Confirm edge/proxy support |
 | API-11 | Authentication endpoints | Better Auth native paths under `/api/auth/*`; operator registration stays at `/api/v1/auth/register-operator` | Resolved by AD-11 |
 | API-12 | Public origin | One gateway origin; services are private and route by path prefix (§1.3) | Resolved by AD-12 |

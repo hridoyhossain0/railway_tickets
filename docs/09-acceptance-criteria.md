@@ -1,7 +1,7 @@
 # 09 — Acceptance Criteria (MVP)
 
 **Project:** Railway Ticket Booking System
-**Status:** Draft for review
+**Status:** Complete
 **Version:** 1.0
 **Date:** 2026-12-04
 **References:** `AGENTS.md`, `docs/PROJECT-CONTEXT.md`, `docs/01-requirements.md`, `docs/02-architecture.md`, `docs/03-data-model.md`, `docs/04-database-design.md`, `docs/05-api-specification.md`, `docs/07-ui-specification.md`, `docs/08-use-cases.md`, `docs/openapi.yaml`
@@ -76,7 +76,7 @@ These interpretations follow the approved documents and are not new decisions. T
 | AC-X-4 | Given any non-Better-Auth error, when the response is inspected, then it uses `{ "error": { "code", "message", "details?" }, "requestId": "…" }`, and `X-Request-Id` is present on the response. | `[Contract]` |
 | AC-X-5 | Given repeated requests, when the auth limit exceeds 10/minute/IP, the payment limit exceeds 20/minute/user, or the global limit exceeds 120/minute/IP, then the API returns `429 RATE_LIMITED` with `Retry-After` and no protected action executes. | `[API]` |
 | AC-X-6 | Given a direct call to a service, when it lacks a valid `Authorization: Bearer <SERVICE_TOKEN>` or a valid HMAC identity signature, or the signature is older than 60 seconds, then the service returns `401 UNAUTHENTICATED` and logs the source. | `[Security]` |
-| AC-X-7 | Given any service database, when inspected, then it contains only collections owned by that service, declares no cross-database Prisma relation, and the service startup assertion rejects a `DATABASE_URL` whose database name differs from the expected service database. | `[DB]` |
+| AC-X-7 | Given any service database, when inspected, then it contains only collections owned by that service, declares no cross-database relation, and the service startup assertion rejects a `DATABASE_URL` whose database name differs from the expected service database. | `[DB]` |
 | AC-X-8 | Given an admin deactivates a user, suspends an operator, or changes a role, when the affected user retries a mutation, then the request returns `401` immediately; a cached `GET`/`HEAD` returns `401` within 10 seconds. | `[Security]` |
 | AC-X-9 | Given `POST /api/v1/bookings`, when the `Idempotency-Key` is missing or does not match `^[A-Za-z0-9_-]{8,128}$`, then the API returns `400 VALIDATION_FAILED` and creates no booking. | `[API]` |
 | AC-X-10 | Given a committed business mutation, when the audit write fails, then the business change remains committed, the failure is logged and retried, and no audit failure rolls back the business change. | `[Integration]` |
@@ -395,7 +395,7 @@ These interpretations follow the approved documents and are not new decisions. T
 - **AC-BOOK-11.3** `[Integration]` Given a payment confirmation, when the transaction is traced, then the payment, booking, seats, passengers, and tickets commit or roll back together.
 - **AC-BOOK-11.4** `[Integration]` Given a hold expiry, when the transaction is traced, then the booking status change and seat release commit or roll back together.
 - **AC-BOOK-11.5** `[Integration]` Given any booking transaction, when its execution is traced, then no call to another service occurs inside the transaction.
-- **AC-BOOK-11.6** `[DB]` Given the Prisma schemas, when inspected, then no cross-database relation is declared and cross-service references are ID-only.
+- **AC-BOOK-11.6** `[DB]` Given the MongoDB schemas, when inspected, then no cross-database relation is declared and cross-service references are ID-only.
 - **AC-BOOK-11.7** `[Integration]` Given a service starts with a `DATABASE_URL` pointing at another service's database, when startup runs, then it fails the database-name assertion.
 - **AC-BOOK-11.8** `[Integration]` Given a transaction fails after some writes, when it rolls back, then no booking, seat, passenger, ticket, or payment partial state remains.
 

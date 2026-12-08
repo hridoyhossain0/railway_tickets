@@ -1,0 +1,37 @@
+{
+  "$schema": "https://jsonc.org/schema.jsonc",
+  "name": "railway-ticket-booking",
+  "description": "OpenCode configuration for Railway Ticket Booking System",
+  "instructions": {
+    "files": [
+      "docs/PROJECT-CONTEXT.md"
+    ]
+  },
+  "settings": {
+    "tabSize": 2,
+    "insertFinalNewline": true,
+    "trimTrailingWhitespace": true,
+    "files": {
+      "exclude": [],
+      "include": [
+        "**.ts",
+        "**.tsx",
+        "**.js",
+        "**.json"
+      ]
+    },
+    "typescript": {
+      "enable": true,
+      "diagnostics": true
+    },
+    "mcp": {
+      "servers": {
+        "filesystem": {
+          "enabled": true,
+          "path": "."
+        }
+      }
+    }
+  },
+  "schemaVersion": "1.0.0"
+}

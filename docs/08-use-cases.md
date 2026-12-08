@@ -1,7 +1,7 @@
 # 08 — Use Cases (MVP)
 
 **Project:** Railway Ticket Booking System
-**Status:** Draft for review
+**Status:** Complete
 **Version:** 1.0
 **Date:** 2026-12-04
 **References:** `AGENTS.md`, `docs/PROJECT-CONTEXT.md`, `docs/01-requirements.md`, `docs/02-architecture.md`, `docs/03-data-model.md`, `docs/04-database-design.md`, `docs/05-api-specification.md`, `docs/07-ui-specification.md`, `docs/openapi.yaml`
@@ -321,7 +321,7 @@ These are not actor-initiated use cases. They are documented because several use
 2. The passenger confirms that the manifest cannot be changed after booking.
 3. The client sends `POST /api/v1/bookings` with `Idempotency-Key` and the trip and passenger list.
 4. `booking-service` validates the payload, confirms the trip inventory is `OPEN` and departs in the future, confirms every seat belongs to the trip, enforces 1–6 unique seats, and confirms the manifest count equals the seat count.
-5. In one Prisma transaction on `railway_booking`, the service re-reads the inventory state, checks A-8, inserts the booking with status `pending_payment`, a server-computed total in BDT, a unique PNR, and `holdExpiresAt = now + 10 minutes`.
+5. In one MongoDB transaction on `railway_booking`, the service re-reads the inventory state, checks A-8, inserts the booking with status `pending_payment`, a server-computed total in BDT, a unique PNR, and `holdExpiresAt = now + 10 minutes`.
 6. In the same transaction, it conditionally updates the selected seats from `AVAILABLE` to `HELD` with the booking ID and hold expiry; if the claimed count differs from the requested count, the transaction rolls back with `409 SEAT_TAKEN`.
 7. After commit, the service creates an SSLCommerz payment session and returns `201` with the booking and either a payment session or `payment: null`.
 8. The UI navigates to `/checkout/[bookingId]`, starts the hold countdown from the server's `holdExpiresAt`, and shows the PNR, seats, manifest, and total.

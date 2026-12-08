@@ -1,7 +1,7 @@
 # 01 — MVP Software Requirements Specification
 
 **Project:** Railway Ticket Booking System
-**Document status:** Draft for review
+**Status:** Complete
 **Version:** 1.2
 **Date:** 2026-12-02
 **Source of truth:** `AGENTS.md`, `docs/PROJECT-CONTEXT.md`, and confirmed stakeholder decisions.
@@ -23,7 +23,7 @@ Passengers currently lack a simple, reliable way to search railway schedules, re
 - Guarantee that a seat is never sold twice, even under concurrent requests.
 - Let operators self-register, then manage only their own trains and schedules after admin approval.
 - Let administrators manage users, roles, stations, and operator accounts.
-- Deliver a microservices backend with strict TypeScript, Better Auth sessions, Prisma ORM per service, Zod validation, and backend authorization.
+- Deliver a strict TypeScript backend with Better Auth sessions, MongoDB Node.js Driver, Zod validation, and backend authorization.
 
 ### 1.3 Success Measures (MVP)
 
@@ -108,7 +108,7 @@ Passengers currently lack a simple, reliable way to search railway schedules, re
 | ID | Requirement |
 |---|---|
 | FR-BOOK-1 | A passenger selects a schedule, coach, and one or more specific seats. |
-| FR-BOOK-2 | Seat availability is reserved atomically via a Prisma transaction inside `booking-service`; two bookings can never hold the same seat. |
+| FR-BOOK-2 | Seat availability is reserved atomically via a MongoDB transaction inside `booking-service`; two bookings can never hold the same seat. |
 | FR-BOOK-3 | A booking records a manifest entry per seat with passenger name and phone number as required fields; NID/identity document is optional for the MVP. |
 | FR-BOOK-4 | A booking records total fare, currency (BDT), and a unique PNR. |
 | FR-BOOK-5 | The server computes the total fare; client-supplied amounts are ignored. |
@@ -151,20 +151,20 @@ Passengers currently lack a simple, reliable way to search railway schedules, re
 
 | ID | Category | Requirement |
 |---|---|---|
-| NFR-1 | Architecture | Microservices: gateway plus auth, catalog, trip, booking, and audit services, each route → controller → service → Prisma, with business logic outside controllers. |
-| NFR-2 | Type safety | Strict TypeScript across frontend and backend; Prisma Client generated as typed; no `any` without documented justification. |
+| NFR-1 | Architecture | Separate Express backend (gateway plus auth, catalog, trip, booking, and audit services), each route → controller → service → MongoDB driver, with business logic outside controllers. |
+| NFR-2 | Type safety | Strict TypeScript across frontend and backend; no `any` without documented justification. |
 | NFR-3 | Validation | All backend inputs (body, params, query) validated with Zod before reaching business logic. |
 | NFR-4 | Authorization | Every protected endpoint enforces authentication at the gateway, then role and resource ownership in the owning service. |
-| NFR-5 | Data integrity | Booking, seat hold, and payment confirmation use atomic Prisma transactions inside `booking-service`; no read-then-write races and no cross-service transactions. |
+| NFR-5 | Data integrity | Booking, seat hold, and payment confirmation use atomic MongoDB transactions inside `booking-service`; no read-then-write races and no cross-service transactions. |
 | NFR-6 | Performance | Search p95 ≤ 500 ms and non-gateway booking operations p95 ≤ 1 s at 100 concurrent users, including at most one internal availability hop. |
 | NFR-7 | Availability | 99.5% monthly availability target, single region; a worker outage must not block booking traffic; gateway dependencies are bounded by timeouts and retries. |
 | NFR-8 | Security | HTTPS only, hashed passwords, rate limiting on auth and payment endpoints, secrets in environment variables. |
 | NFR-9 | Error handling | Consistent JSON error envelope with code and message; no stack traces or internal details leaked. |
 | NFR-10 | Observability | Structured logs with request IDs propagated across services; health and readiness per service; audit log; payment callbacks logged without sensitive data. |
-| NFR-11 | Maintainability | Each service owns its routes, services, validation, and Prisma schema; shared concerns live in `packages/service-kit`; no service reads another service's database. |
+| NFR-11 | Maintainability | Each service owns its routes, services, validation, and MongoDB schema; shared concerns live in `packages/service-kit`; no service reads another service's database. |
 | NFR-12 | Testing | Automated tests cover booking concurrency, payment verification, hold expiry, role/ownership authorization, and gateway-to-service contracts. |
 | NFR-13 | API contract | OpenAPI 3 is authored spec-first as a separate artifact alongside the routes and kept in sync with implementation. |
-| NFR-14 | Dependencies | Prisma ORM with the MongoDB connector is the only ORM/ODM and Better Auth is the only authentication framework; new dependencies require justification. |
+| NFR-14 | Dependencies | MongoDB Node.js Driver with Better Auth adapter is the only database access pattern and Better Auth is the only authentication framework; new dependencies require justification. |
 | NFR-15 | Service isolation | Inter-service calls use versioned internal REST with a signed service token and timeouts; no broker, shared collection, or cross-database join in the MVP. |
 | NFR-16 | Contract compatibility | External REST paths and payloads stay stable behind the gateway; internal API changes are versioned and covered by contract tests. |
 
@@ -198,12 +198,12 @@ Authorization rule: role grants the capability; ownership restricts the record. 
 
 ### 6.1 Constraints
 
-- Frontend: Next.js + TypeScript. Backend: Express.js + TypeScript, deployed as independent microservices behind one API gateway.
-- Auth: Better Auth with the Prisma adapter (`provider: "mongodb"`) for email/password and database sessions.
-- Database: MongoDB via Prisma ORM with strict TypeScript; Prisma Client is the only data-access layer, no additional ORM/ODM.
+- Frontend: Next.js + TypeScript. Backend: Express.js + TypeScript, deployed as independent services behind one API gateway.
+- Auth: Better Auth with its MongoDB adapter (`provider: "mongodb"`) for email/password and database sessions.
+- Database: MongoDB via official MongoDB Node.js Driver with strict TypeScript; the driver is the only data-access layer, no ORM/ODM.
 - Data ownership: one logical database per service (`railway_auth`, `railway_catalog`, `railway_trip`, `railway_booking`, `railway_audit`) on one Atlas cluster.
-- MongoDB Atlas provides the replica set required for Prisma transactions; local development must also use a replica set.
-- API: REST. Validation: Zod. Architecture: microservices with synchronous internal REST only (no broker).
+- MongoDB Atlas provides the replica set required for transactions; local development must also use a replica set.
+- API: REST. Validation: Zod. Architecture: services with synchronous internal REST only (no broker).
 - Payment provider: SSLCommerz, BDT only, single currency.
 - One-way trips only; no cancellation or refunds in the MVP.
 - No external notification services in the MVP.
@@ -257,7 +257,7 @@ Authorization rule: role grants the capability; ownership restricts the record. 
 | AC-9 | Given a passenger requests another passenger's booking, when authorized, then the API returns 403. |
 | AC-10 | Given an operator requests another operator's schedule update, when authorized, then the API returns 403. |
 | AC-11 | Given a passenger or unapproved operator calls an admin-only endpoint, when authorized, then the API returns 403. |
-| AC-12 | Given the backend dependency configuration, when inspected, then Prisma ORM with the MongoDB connector is the only ORM/ODM, Better Auth is the only auth framework, strict TypeScript is enabled, and no second ORM/ODM is present. |
+| AC-12 | Given the backend dependency configuration, when inspected, then the official MongoDB Node.js Driver is the only data-access layer, Better Auth is the only auth framework, strict TypeScript is enabled, and no ORM/ODM is present. |
 | AC-13 | Given malformed or missing input, when any endpoint is called, then Zod validation returns 400 with field-level errors. |
 | AC-14 | Given a client-supplied fare or seat price, when a booking is created, then the server ignores it and uses the stored schedule fare. |
 | AC-15 | Given two seats named Seat 12 in different coaches on the same schedule, when both are booked, then both are accepted; when Seat 12 in Coach A is booked twice, then the second is rejected. |
@@ -285,8 +285,8 @@ Authorization rule: role grants the capability; ownership restricts the record. 
 | D-9 | OpenAPI approach | Spec-first, authored separately alongside routes. |
 | D-10 | Refund policy | Post-MVP: 100% >24 h, 50% 6–24 h, none <6 h. |
 | D-11 | Database hosting | MongoDB Atlas (managed replica set) for all environments. |
-| D-12 | Authentication framework | Better Auth (email/password, database sessions) via the Prisma adapter with `provider: "mongodb"`. |
-| D-13 | Backend architecture | Microservices: gateway plus auth, catalog, trip, booking, and audit services. |
+| D-12 | Authentication framework | Better Auth (email/password, database sessions) via the MongoDB adapter with `provider: "mongodb"`. |
+| D-13 | Backend architecture | Express services: gateway plus auth, catalog, trip, booking, and audit services. |
 | D-14 | Service data ownership | One logical database per service; IDs only across boundaries; no distributed transactions. |
 | D-15 | Inter-service transport | Synchronous versioned internal REST with signed service tokens; no broker in the MVP. |
 

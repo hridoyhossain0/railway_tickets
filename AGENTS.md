@@ -2,38 +2,58 @@
 
 ## Project
 
-- **Project:** Railway Ticket Booking System
-- **Frontend:** Next.js + TypeScript (Vercel)
-- **Backend:** Express.js + TypeScript, **microservices** (not a monolith)
-- **Auth:** Better Auth (email/password, database sessions) with the Prisma adapter
-- **Database:** MongoDB Atlas via Prisma ORM (strict TypeScript), one logical database per service
-- **No additional ORM or ODM.**
-- **API:** REST through a single API gateway; versioned internal REST between services
-- **Validation:** Zod
-- **Roles:** Passenger, Operator, Admin
+- **Project:** Railway Ticket Booking System.
 
-## Services (deploy independently)
+## Architecture
 
-| Service | Owns | Database |
-|---|---|---|
-| `gateway` | Routing, CORS, rate limits, session resolution, identity headers | none |
-| `auth-service` | Better Auth `user`, `session`, `account`, `verification`; roles, operator approval, profile | `railway_auth` |
-| `catalog-service` | Stations, trains, routes | `railway_catalog` |
-| `trip-service` | Schedules (trips), search, publish/cancel orchestration | `railway_trip` |
-| `booking-service` | Bookings, seats, passengers, tickets, payments, payment events, trip inventory, jobs | `railway_booking` |
-| `audit-service` | Append-only audit log | `railway_audit` |
+- Separate frontend and backend.
+- Frontend: Next.js, TypeScript, Tailwind CSS.
+- Backend: Node.js, Express.js, TypeScript.
+- Database: MongoDB Atlas.
+- Database access: Official MongoDB Node.js Driver.
+- Authentication: Better Auth.
+- Validation: Zod.
+- API: REST + OpenAPI.
+- Testing: Vitest, Supertest, Playwright.
 
-## Working Rules
+## Roles
 
-- Read project documentation (`docs/PROJECT-CONTEXT.md`, then `docs/01`–`docs/05`) before starting tasks.
-- Use strict TypeScript throughout the codebase.
-- Keep business logic separate from controllers.
-- Validate all backend inputs.
-- Enforce authorization on the backend (the gateway authenticates; the owning service authorizes).
-- **Never share a database between services.** Reference other services by ID only; there are no cross-database Prisma relations.
-- **Never span a transaction across services.** Every multi-document transaction stays inside one service database.
-- Use atomic database operations for booking-related workflows (hold, confirm, expire) inside `booking-service`.
-- Talk to other services over versioned internal REST with a signed service token; no message broker in the MVP.
-- Write tests for critical logic, including contract tests between the gateway and each service.
-- Avoid unnecessary dependencies and features.
-- Never change approved decisions without permission.
+- Passenger, Operator, Admin.
+
+## Approved Business Decisions
+
+- Full-journey bookings only.
+- Automatic seat assignment.
+- Operators have view-only permissions.
+- Immediate booking confirmation.
+- Fixed fares.
+- Individual passenger information.
+- No payment processing in MVP.
+- No cancellations, refunds, waitlists or manual seat selection.
+- Prevent duplicate seat allocation during concurrent bookings.
+
+## Rules
+
+- Never use a monolithic architecture.
+- Keep backend business logic and database access in apps/api.
+- Frontend communicates through REST APIs.
+- No Prisma, Mongoose or other ORM/ODM.
+- Do not invent requirements.
+- Do not start implementation before planning approval.
+
+## Token-Efficiency Rules
+
+- Read only relevant files.
+- Make focused changes.
+- Avoid repeated explanations.
+- Do not implement future stages.
+- Report changed files and verification results.
+
+## Confirmed/Unconfirmed Decisions
+
+- Mark unconfirmed decisions as TBD.
+- Do not invent missing project details.
+
+## No Application Code
+
+- This file documents architecture and decisions only.

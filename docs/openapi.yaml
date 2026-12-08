@@ -37,7 +37,7 @@ tags:
   - name: Trains
     description: Operator-owned trains, maximum 65 seats.
   - name: Trips
-    description: Dated departures (persisted as the Prisma `Schedule` model), search, publish, and cancel.
+    description: Dated departures (persisted as the MongoDB `schedules` collection), search, publish, and cancel.
   - name: Seats
     description: Seat availability for a trip.
   - name: Bookings

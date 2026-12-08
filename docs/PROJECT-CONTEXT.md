@@ -1,41 +1,51 @@
-# Project Context
+# PROJECT-CONTEXT.md
 
-## Overview
+## Project
+Railway Ticket Booking System.
 
-Railway Ticket Booking System is a web application for searching trains, booking tickets, and managing railway operations.
-
-## Technology Decisions
-
-- **Frontend:** Next.js + TypeScript (Vercel)
-- **Backend:** Express.js + TypeScript, deployed as microservices behind one API gateway
-- **Auth:** Better Auth (email/password, database sessions) with the Prisma adapter
-- **Database:** MongoDB Atlas with Prisma ORM (strict TypeScript), one logical database per service
-- **Data access:** Prisma Client only; no additional ORM or ODM
-- **API style:** REST; versioned internal REST between services
-- **Validation:** Zod on backend inputs
-- **Architecture:** Microservices: gateway, auth, catalog, trip, booking, and audit services
-
-## Services
-
-- `gateway`: routing, CORS, rate limits, session resolution, signed identity headers.
-- `auth-service`: Better Auth users/sessions, roles, operator approval, profile.
-- `catalog-service`: stations, trains, routes.
-- `trip-service`: schedules (trips), search, publish/cancel orchestration.
-- `booking-service`: bookings, seats, passengers, tickets, payments, inventory, workers.
-- `audit-service`: append-only audit log.
+## Architecture
+- Separate frontend and backend.
+- Frontend: Next.js, TypeScript, Tailwind CSS.
+- Backend: Node.js, Express.js, TypeScript.
+- Database: MongoDB Atlas.
+- Database access: Official MongoDB Node.js Driver.
+- Authentication: Better Auth.
+- Validation: Zod.
+- API: REST + OpenAPI.
+- Testing: Vitest, Supertest, Playwright.
 
 ## Roles
+- Passenger, Operator, Admin.
 
-- **Passenger:** Searches trains, books tickets, and manages own bookings.
-- **Operator:** Handles operational tasks such as schedules, seat availability, and booking support.
-- **Admin:** Manages system configuration, users, roles, and oversight.
+## Approved Business Decisions
+- Full-journey bookings only.
+- Automatic seat assignment.
+- Operators have view-only permissions.
+- Immediate booking confirmation.
+- Fixed fares.
+- Individual passenger information.
+- No payment processing in MVP.
+- No cancellations, refunds, waitlists or manual seat selection.
+- Prevent duplicate seat allocation during concurrent bookings.
 
-## Core Constraints
+## Rules
+- Never use a monolithic architecture.
+- Keep backend business logic and database access in apps/api.
+- Frontend communicates through REST APIs.
+- No Prisma, Mongoose or other ORM/ODM.
+- Do not invent requirements.
+- Do not start implementation before planning approval.
 
-- Use strict TypeScript.
-- Separate business logic from controllers.
-- Enforce authorization on the backend for all protected actions.
-- Never share a database between services; reference other services by ID only.
-- Never span a transaction across services; keep booking workflows atomic inside `booking-service`.
-- Test critical business logic, including gateway-to-service contracts.
-- Keep dependencies and features minimal; do not change approved decisions without permission.
+## Token-Efficiency Rules
+- Read only relevant files.
+- Make focused changes.
+- Avoid repeated explanations.
+- Do not implement future stages.
+- Report changed files and verification results.
+
+## Confirmed/Unconfirmed Decisions
+- Mark unconfirmed decisions as TBD.
+- Do not invent missing project details.
+
+## No Application Code
+- This file documents architecture and decisions only.
